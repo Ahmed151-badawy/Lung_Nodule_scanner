@@ -60,6 +60,9 @@ class FleischnerSocietyGuidelines2017:
                 "exclusions": FleischnerSocietyGuidelines2017.EXCLUSION_CRITERIA
             }
 
+        # The guideline's size classes apply to the mean diameter rounded to the nearest whole mm
+        measured_mm, size_mm = size_mm, float(np.floor(size_mm + 0.5))
+
         # 1. Subsolid Nodules
         if is_multiple and nodule_type in ("ground_glass", "part_solid"):
             if size_mm < 6.0:
@@ -70,7 +73,7 @@ class FleischnerSocietyGuidelines2017:
                 interval = "3-6 months"
             return {
                 "guideline": "Fleischner 2017 (Multiple subsolid)",
-                "size_mm": size_mm,
+                "size_mm": measured_mm,
                 "tier": "< 6 mm (Multiple)" if size_mm < 6.0 else ">= 6 mm (Multiple)",
                 "is_multiple": True,
                 "recommendation": rec,
@@ -80,14 +83,14 @@ class FleischnerSocietyGuidelines2017:
 
         if nodule_type == "ground_glass":
             if size_mm < 6.0:
-                rec = "No routine CT follow-up required."
+                rec = "No routine CT follow-up required. In certain suspicious nodules, consider CT at 2 and 4 years."
                 interval = "None"
             else:
                 rec = "CT follow-up at 6–12 months to confirm persistence, then CT every 2 years until 5 years."
                 interval = "6-12 months, then every 2 years"
             return {
                 "guideline": "Fleischner 2017 (Ground-glass)",
-                "size_mm": size_mm,
+                "size_mm": measured_mm,
                 "tier": "< 6 mm" if size_mm < 6.0 else ">= 6 mm",
                 "recommendation": rec,
                 "follow_up_interval": interval,
@@ -101,12 +104,13 @@ class FleischnerSocietyGuidelines2017:
             else:
                 rec = (
                     "CT follow-up at 3–6 months to confirm persistence. "
-                    "If persistent and solid component >= 6 mm, consider PET/CT or tissue sampling."
+                    "If unchanged and the solid component remains < 6 mm, annual CT for 5 years. "
+                    "A persistent solid component >= 6 mm is highly suspicious: consider PET/CT or tissue sampling."
                 )
-                interval = "3-6 months"
+                interval = "3-6 months, then annually for 5 years if solid component < 6 mm"
             return {
                 "guideline": "Fleischner 2017 (Part-solid)",
-                "size_mm": size_mm,
+                "size_mm": measured_mm,
                 "tier": "< 6 mm" if size_mm < 6.0 else ">= 6 mm",
                 "recommendation": rec,
                 "follow_up_interval": interval,
@@ -126,11 +130,11 @@ class FleischnerSocietyGuidelines2017:
 
             elif 6.0 <= size_mm <= 8.0:
                 if is_high_risk_patient:
-                    rec = "CT follow-up at 6–12 months, then consider follow-up CT at 18–24 months."
+                    rec = "CT follow-up at 6–12 months, then CT at 18–24 months."
                     interval = "6-12 months, then 18-24 months"
                 else:
-                    rec = "CT follow-up at 6–12 months; consider follow-up CT at 18–24 months if stable."
-                    interval = "6-12 months"
+                    rec = "CT follow-up at 6–12 months, then consider CT at 18–24 months."
+                    interval = "6-12 months, then consider 18-24 months"
                 tier = "6-8 mm"
 
             else:  # > 8.0 mm
@@ -151,22 +155,19 @@ class FleischnerSocietyGuidelines2017:
                     interval = "None"
                 tier = "< 6 mm (Multiple)"
 
-            elif 6.0 <= size_mm <= 8.0:
-                rec = "CT follow-up at 3–6 months, then subsequent CT at 18–24 months if stable."
-                interval = "3-6 months, then 18-24 months"
-                tier = "6-8 mm (Multiple)"
-
-            else:  # > 8.0 mm
-                rec = (
-                    "CT follow-up at 3–6 months, then at 18–24 months; "
-                    "consider PET/CT or biopsy for dominant suspicious nodule."
-                )
-                interval = "3-6 months / PET-CT"
-                tier = "> 8 mm (Multiple)"
+            else:  # same intervals for 6-8 mm and > 8 mm
+                if is_high_risk_patient:
+                    rec = "CT follow-up at 3–6 months, then CT at 18–24 months."
+                    interval = "3-6 months, then 18-24 months"
+                else:
+                    rec = "CT follow-up at 3–6 months, then consider CT at 18–24 months."
+                    interval = "3-6 months, then consider 18-24 months"
+                rec += " Use the most suspicious nodule as the guide to management."
+                tier = "6-8 mm (Multiple)" if size_mm <= 8.0 else "> 8 mm (Multiple)"
 
         return {
             "guideline": "Fleischner 2017 (Solid)",
-            "size_mm": size_mm,
+            "size_mm": measured_mm,
             "tier": tier,
             "is_multiple": is_multiple,
             "patient_risk": "High" if is_high_risk_patient else "Low",

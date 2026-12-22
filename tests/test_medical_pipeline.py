@@ -222,7 +222,7 @@ class TestFleischner2017Guidelines(unittest.TestCase):
     def test_solid_single_nodule_6_to_8mm(self):
         res = FleischnerSocietyGuidelines2017.evaluate(size_mm=7.2, is_multiple=False, is_high_risk_patient=False)
         self.assertEqual(res['tier'], "6-8 mm")
-        self.assertEqual(res['follow_up_interval'], "6-12 months")
+        self.assertEqual(res['follow_up_interval'], "6-12 months, then consider 18-24 months")
 
     def test_solid_single_nodule_above_8mm(self):
         res = FleischnerSocietyGuidelines2017.evaluate(size_mm=12.0, is_multiple=False)
