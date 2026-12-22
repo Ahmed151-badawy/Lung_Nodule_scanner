@@ -29,7 +29,7 @@ from expert_system.brock_model import BrockUniversityRiskCalculator, BrockRiskRe
 from preprocessing.volume_ood import CTQualityAndOODValidator
 from preprocessing.nodule_segmenter import AnatomicalNoduleSegmenter, RECISTMeasurement
 from reports.lineage import ClinicalLineageTracker
-from utils.image_utils import convert_to_hounsfield_units
+from utils.image_utils import convert_to_hounsfield_units, lung_window_uint8_to_hu
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("PulmonaryCADxService")
@@ -167,7 +167,7 @@ async def predict_nodule_endpoint(
     emphysema_present: bool = Form(False),
     is_upper_lobe: bool = Form(True),
     nodule_count: int = Form(1),
-    is_high_risk_patient: bool = Form(False),
+    is_high_risk_patient: Optional[bool] = Form(None),   # None = not stated: both risk groups are reported
     rescale_intercept: Optional[float] = Form(None),
     seed_x: Optional[int] = Form(None),
     seed_y: Optional[int] = Form(None),
@@ -185,6 +185,7 @@ async def predict_nodule_endpoint(
     spacing = (pixel_spacing_row, pixel_spacing_col) if (pixel_spacing_row and pixel_spacing_col) else None
 
     # 1. Ingestion: DICOM vs Standard Image format
+    modality = "IMAGE"
     if filename.lower().endswith(".dcm"):
         import tempfile
         with tempfile.NamedTemporaryFile(suffix=".dcm", delete=False) as tmp:
@@ -200,11 +201,11 @@ async def predict_nodule_endpoint(
             raise HTTPException(status_code=400, detail="Cannot decode DICOM file.")
         if dcm_meta.get("pixel_spacing"):
             spacing = dcm_meta["pixel_spacing"]
-        hu_slice = convert_to_hounsfield_units(
-            image[:, :, 0] if image.ndim == 3 else image,
-            dcm_meta.get("rescale_slope", 1.0),
-            dcm_meta.get("rescale_intercept", 0.0)
-        )
+        # `image` is an 8-bit display rendering; true HU come from the stored pixel data.
+        hu_slice = dcm_meta["hu_slice"]
+        modality = dcm_meta.get("modality", "CT")
+        if hu_slice.ndim != 2:
+            raise HTTPException(status_code=400, detail="Only single-slice, single-channel DICOM files are supported.")
     else:
         nparr = np.frombuffer(contents, np.uint8)
         image = cv2.imdecode(nparr, cv2.IMREAD_UNCHANGED)
@@ -212,13 +213,13 @@ async def predict_nodule_endpoint(
             raise HTTPException(status_code=400, detail="Uploaded file cannot be decoded as an image.")
         if image.dtype == np.uint8:
             gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
-            hu_slice = (gray.astype(np.float32) / 255.0) * 1400.0 - 1000.0
+            hu_slice = lung_window_uint8_to_hu(gray)   # assumes the standard lung window (approximate)
         else:
             intercept_val = float(rescale_intercept) if rescale_intercept is not None else 0.0
             hu_slice = convert_to_hounsfield_units(image, rescale_slope=1.0, rescale_intercept=intercept_val)
 
     # 2. Quality and OOD Gate
-    is_valid, ood_reasons = CTQualityAndOODValidator.validate_slice(hu_slice, {"modality": "CT"})
+    is_valid, ood_reasons = CTQualityAndOODValidator.validate_slice(hu_slice, {"modality": modality})
     if not is_valid:
         raise HTTPException(
             status_code=422,
@@ -324,9 +325,12 @@ async def predict_nodule_endpoint(
 
     expert = apply_expert_rules(
         prediction=pred_class,
-        confidence=calibrated_prob,
+        # calibrated_prob is P(malignant); the rules expect confidence in the predicted class
+        confidence=calibrated_prob if pred_class == 1 else 1.0 - calibrated_prob,
         features=rule_features,
-        is_high_risk=is_high_risk_patient
+        is_high_risk_patient=is_high_risk_patient,
+        is_multiple=nodule_count > 1,
+        nodule_type=recist_sr.attenuation_type if recist_sr else None
     )
 
     lineage = ClinicalLineageTracker.generate_provenance_stamp(

@@ -48,6 +48,43 @@ class TestSegmenter(unittest.TestCase):
         m = self.seg.segment_candidate_roi(hu, seed_point=(160, 230), spacing_mm=SP)
         self.assertEqual(int(m.sum()), 0)
 
+    def measure(self, hu, seed=(160, 230)):
+        m = self.seg.segment_candidate_roi(hu, seed_point=seed, spacing_mm=SP)
+        self.assertGreater(int(m.sum()), 0)
+        return self.seg.measure_recist_11(m, hu, SP)
+
+    @staticmethod
+    def scan_like(hu, blur_px, noise, seed=0):
+        """Scanner-like blur and noise."""
+        hu = cv2.GaussianBlur(hu, (0, 0), blur_px)
+        return hu + np.random.RandomState(seed).normal(0, noise, hu.shape).astype(np.float32)
+
+    def test_ground_glass_and_part_solid(self):
+        for blur, noise in ((0.5, 0), (1.0, 20), (1.0, 40)):
+            for core, kind in ((0, "ground_glass"), (5, "part_solid")):
+                hu = make_slice(nodule_r=0)
+                cv2.circle(hu, (160, 230), 12, -600.0, -1)
+                if core:
+                    cv2.circle(hu, (160, 230), core, 40.0, -1)
+                r = self.measure(self.scan_like(hu, blur, noise))
+                with self.subTest(kind=kind, blur=blur, noise=noise):
+                    self.assertEqual(r.attenuation_type, kind)
+                    self.assertAlmostEqual(r.longest_diameter_mm, 18.0, delta=2.5)
+
+    def test_blurred_solid_nodules_stay_solid(self):
+        for radius in (4, 6, 12):
+            for blur, noise in ((0.5, 0), (1.0, 20), (1.0, 40)):
+                r = self.measure(self.scan_like(make_slice(nodule_r=radius), blur, noise))
+                with self.subTest(radius=radius, blur=blur, noise=noise):
+                    self.assertEqual(r.attenuation_type, "solid")
+                    self.assertAlmostEqual(r.longest_diameter_mm, 2 * radius * SP[0], delta=2.0)
+
+    def test_noisy_empty_lung_is_not_ground_glass(self):
+        for i in range(5):
+            hu = self.scan_like(make_slice(nodule_r=0), 1.0, 40, seed=i)
+            m = self.seg.segment_candidate_roi(hu, seed_point=(160, 230), spacing_mm=SP)
+            self.assertEqual(int(m.sum()), 0)
+
     def test_no_lungs_returns_empty(self):
         m = self.seg.segment_candidate_roi(np.full((256, 256), 40.0, np.float32))
         self.assertEqual(int(m.sum()), 0)

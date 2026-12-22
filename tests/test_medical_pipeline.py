@@ -390,10 +390,10 @@ class TestFastAPIServiceEndpoints(unittest.TestCase):
         # Create a valid synthetic CT slice image conforming to thoracic anatomy
         # Outer ambient air (HU ~ -1000)
         slice_img = np.zeros((256, 256), dtype=np.uint8)
-        # Add chest wall / soft tissue (pixel 230 -> HU ~ +262, so max_hu > 0)
+        # Add chest wall / soft tissue (lung window: pixel 230 -> HU ~ +3, so max_hu > 0)
         slice_img[15:241, 15:241] = 230
-        # Add simulated thoracic lung fields (pixel 30 -> HU ~ -835, so min_hu < -200)
-        slice_img[40:216, 40:216] = 30
+        # Add simulated thoracic lung fields (lung window: pixel 94 -> HU ~ -797)
+        slice_img[40:216, 40:216] = 94
         # Add simulated nodule (pixel 230 -> soft tissue nodule)
         cv2.circle(slice_img, (128, 128), 12, 230, -1)
         _, enc = cv2.imencode(".png", slice_img)

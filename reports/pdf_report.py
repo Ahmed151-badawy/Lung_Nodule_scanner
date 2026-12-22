@@ -11,8 +11,11 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_JUSTIFY
 from reportlab.pdfgen import canvas
 from datetime import datetime
+from xml.sax.saxutils import escape
 from typing import List, Dict
 import os
+
+from reports.lineage import training_data_notice
 
 
 class ClinicalReportCanvas(canvas.Canvas):
@@ -119,7 +122,7 @@ def generate_clinical_pdf(
         )
 
         # 1. Header Title
-        elements.append(Paragraph("🫁 LUNG NODULE ANALYSIS REPORT", title_style))
+        elements.append(Paragraph("LUNG NODULE ANALYSIS REPORT", title_style))
         elements.append(Spacer(1, 0.1 * inch))
 
         # 2. Patient & Scan Info
@@ -150,7 +153,21 @@ def generate_clinical_pdf(
         elements.append(Spacer(1, 0.15 * inch))
 
         # 3. Classification Result
-        elements.append(Paragraph("AI CLASSIFICATION & CONFIDENCE", heading_style))
+        elements.append(Paragraph("MODEL OUTPUT (RESEARCH ONLY)", heading_style))
+        notice_style = ParagraphStyle(
+            'TrainingNotice',
+            parent=styles['Normal'],
+            fontSize=10,
+            leading=14,
+            textColor=colors.HexColor('#7F1D1D'),
+            backColor=colors.HexColor('#FEF2F2'),
+            borderColor=colors.HexColor('#DC2626'),
+            borderWidth=1,
+            borderPadding=6,
+            spaceBefore=6,
+            spaceAfter=16
+        )
+        elements.append(Paragraph(f"<b>Training data:</b> {escape(training_data_notice())}", notice_style))
         pred_label = "MALIGNANT" if pred_class == 1 else "BENIGN"
         pred_color = '#EA4335' if pred_class == 1 else '#34A853'
 
@@ -158,6 +175,7 @@ def generate_clinical_pdf(
             'PredStyle',
             parent=styles['Normal'],
             fontSize=20,
+            leading=26,
             textColor=colors.HexColor(pred_color),
             fontName='Helvetica-Bold',
             alignment=TA_CENTER,
@@ -172,7 +190,7 @@ def generate_clinical_pdf(
             alignment=TA_CENTER,
             spaceAfter=10
         )
-        elements.append(Paragraph(f"Neural Calibrated Confidence: {confidence * 100:.1f}%", conf_style))
+        elements.append(Paragraph(f"Model confidence: {confidence * 100:.1f}%", conf_style))
 
         # 4. Expert Guidelines (Fleischner 2017)
         expert = region.get('expert_analysis', {})
@@ -187,7 +205,7 @@ def generate_clinical_pdf(
             spaceBefore=4,
             spaceAfter=8
         )
-        elements.append(Paragraph(f"⚕️ <b>Guideline Recommendation:</b> {expert.get('recommendation', 'N/A')}", rec_style))
+        elements.append(Paragraph(f"<b>Guideline Recommendation:</b> {expert.get('recommendation', 'N/A')}", rec_style))
 
         if expert.get('follow_up_interval'):
             elements.append(Paragraph(f"<b>Surveillance Cadence:</b> {expert.get('follow_up_interval')}", normal_style))
@@ -208,14 +226,15 @@ def generate_clinical_pdf(
                 except (ValueError, TypeError):
                     size_str = str(size_mm)
             else:
-                size_str = "Uncalibrated (missing DICOM spacing)"
+                size_str = "Not measured"
 
             feat_data.append(['Equivalent Diameter:', size_str])
             feat_data.append(['Sphericity Index:', f"{features.get('sphericity', 0):.2f}"])
             feat_data.append(['Margin Definition:', str(features.get('margin', 'N/A')).capitalize()])
             feat_data.append(['Internal Texture:', str(features.get('texture', 'N/A')).capitalize()])
             feat_data.append(['Peritumoral Spiculation:', "Present" if features.get('spiculation') else "Absent"])
-            feat_data.append(['Heuristic Risk Index:', f"{expert.get('risk_score', 0):.2f} ({expert.get('risk_level', 'N/A')})"])
+            score = expert.get('risk_score')
+            feat_data.append(['Heuristic Risk Index:', "N/A" if score is None else f"{score:.2f} ({expert.get('risk_level', 'N/A')})"])
 
             feat_table = Table(feat_data, colWidths=[2.2 * inch, 4.3 * inch])
             feat_table.setStyle(TableStyle([

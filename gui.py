@@ -23,10 +23,11 @@ from explainability.calibration_and_saliency import ModelCalibrator
 from expert_system.rules import apply_expert_rules, CLINICAL_DISCLAIMER
 from expert_system.brock_model import BrockUniversityRiskCalculator
 from preprocessing.nodule_segmenter import AnatomicalNoduleSegmenter
+from preprocessing.volume_ood import CTQualityAndOODValidator
 from reports.pdf_adapter import generate_pdf_report
 from reports.dicom_sr import create_dicom_sr_report
 from reports.lineage import ClinicalLineageTracker
-from utils.image_utils import load_image_any, convert_to_hounsfield_units
+from utils.image_utils import load_image_any, convert_to_hounsfield_units, lung_window_uint8_to_hu
 
 from ui.theme import T, Fonts, setup_ttk
 from ui.widgets import FlatButton, Segmented, Card, Chip, kv_rows, BarGauge, Collapsible, Tooltip, ScrollFrame
@@ -187,7 +188,7 @@ class NoduleWorkstation:
             tk.Label(grid, textvariable=var, font=Fonts.small_b, bg=T.SURFACE, fg=T.TEXT, anchor="e").grid(row=i, column=1, sticky="e", pady=2)
 
         # --- patient details
-        pat = self._section(left, "PATIENT DETAILS  ·  for Brock estimate")
+        pat = self._section(left, "PATIENT DETAILS  ·  for Brock and follow-up")
         self.var_age, self.var_sex, self.var_lobe, self.var_count = (tk.StringVar(), tk.StringVar(), tk.StringVar(), tk.StringVar(value="1"))
         self.var_fh, self.var_emph, self.var_spic = tk.BooleanVar(), tk.BooleanVar(), tk.BooleanVar()
         form = tk.Frame(pat, bg=T.SURFACE)
@@ -203,6 +204,10 @@ class NoduleWorkstation:
         row(1, "Sex", ttk.Combobox(form, textvariable=self.var_sex, values=("Female", "Male"), state="readonly", font=Fonts.body, width=14))
         row(2, "Lobe", ttk.Combobox(form, textvariable=self.var_lobe, values=("Upper", "Middle / Lower"), state="readonly", font=Fonts.body, width=14))
         row(3, "Nodules", ttk.Spinbox(form, textvariable=self.var_count, from_=1, to=30, width=6, font=Fonts.body))
+        self.var_risk = tk.StringVar(value="Not stated")
+        cmb_risk = ttk.Combobox(form, textvariable=self.var_risk, values=("Not stated", "Low", "High"), state="readonly", font=Fonts.body, width=14)
+        row(4, "Risk group", cmb_risk)
+        Tooltip(cmb_risk, "Fleischner risk group, reader's assessment")
         for i, (txt, var) in enumerate((("Family history of lung cancer", self.var_fh), ("Emphysema on CT", self.var_emph),
                                         ("Spiculated (reader's assessment)", self.var_spic))):
             ttk.Checkbutton(pat, text=txt, variable=var, style="TCheckbutton").pack(anchor="w", pady=(6 if i == 0 else 1, 0))
@@ -347,6 +352,14 @@ class NoduleWorkstation:
                 "family_history_lung_cancer": self.var_fh.get(), "emphysema_present": self.var_emph.get(),
                 "is_spiculated": self.var_spic.get()}
 
+    def _read_rule_inputs(self) -> dict:
+        """Fleischner inputs. Independent of the Brock inputs, which may be incomplete."""
+        try:
+            multiple = int(self.var_count.get().strip() or "1") > 1
+        except ValueError:
+            multiple = False
+        return {"is_multiple": multiple, "is_high_risk_patient": {"Low": False, "High": True}.get(self.var_risk.get())}
+
     def _set_seed(self, x: int, y: int):
         self.seed = (x, y)
         self.var_seed.set(f"x {x}, y {y}")
@@ -477,6 +490,7 @@ class NoduleWorkstation:
             return
         self._is_analyzing = True
         self._risk_inputs = self._read_risk_inputs()      # snapshot on the main thread (Tk is not thread-safe)
+        self._rule_inputs = self._read_rule_inputs()
         self._seed_snapshot = self.seed
         self._sync_buttons()
         self.chip_state.update_chip("Analysing…", "accent")
@@ -491,14 +505,20 @@ class NoduleWorkstation:
             spacing = self.image_metadata.get('pixel_spacing')
             recist_meas, nodule_mask = None, None
             hu_slice = self.image_metadata.get('hu_slice')
+            if hu_slice is None:
+                if self.current_image.dtype == np.uint8:
+                    gray = cv2.cvtColor(self.current_image, cv2.COLOR_BGR2GRAY) if self.current_image.ndim == 3 else self.current_image
+                    hu_slice = lung_window_uint8_to_hu(gray)   # assumes the standard lung window (approximate)
+                else:
+                    hu_slice = convert_to_hounsfield_units(self.current_image, float(self.image_metadata.get('rescale_slope', 1.0)),
+                                                           float(self.image_metadata.get('rescale_intercept', 0.0)))
+            if hu_slice.ndim != 2:
+                raise ValueError("Only single-slice, single-channel images are supported.")
+            is_valid, reasons = CTQualityAndOODValidator.validate_slice(
+                hu_slice, {"modality": self.image_metadata.get("modality", "CT")})
+            if not is_valid:
+                raise ValueError("This image did not pass the input quality check:\n" + "\n".join(reasons))
             try:
-                if hu_slice is None:
-                    if self.current_image.dtype == np.uint8:
-                        gray = cv2.cvtColor(self.current_image, cv2.COLOR_BGR2GRAY) if self.current_image.ndim == 3 else self.current_image
-                        hu_slice = (gray.astype(np.float32) / 255.0) * 1400.0 - 1000.0
-                    else:
-                        hu_slice = convert_to_hounsfield_units(self.current_image, float(self.image_metadata.get('rescale_slope', 1.0)),
-                                                               float(self.image_metadata.get('rescale_intercept', 0.0)))
                 if spacing is not None:
                     segmenter = AnatomicalNoduleSegmenter()
                     nodule_mask = segmenter.segment_candidate_roi(hu_slice, seed_point=self._seed_snapshot, spacing_mm=spacing)
@@ -528,9 +548,11 @@ class NoduleWorkstation:
                     size_mm=recist_meas.longest_diameter_mm, nodule_type=recist_meas.attenuation_type, **self._risk_inputs)
 
             rule_features = dict(features)
-            if recist_meas and recist_meas.mean_recist_diameter_mm:
-                rule_features["size_mm"] = recist_meas.mean_recist_diameter_mm
-            expert_analysis = apply_expert_rules(prediction=pred_class, confidence=confidence, features=rule_features)
+            # whole-image features["size_mm"] is not a nodule measurement, so it is never used here
+            rule_features["size_mm"] = recist_meas.mean_recist_diameter_mm if recist_meas else None
+            expert_analysis = apply_expert_rules(
+                prediction=pred_class, confidence=confidence, features=rule_features,
+                nodule_type=recist_meas.attenuation_type if recist_meas else None, **self._rule_inputs)
 
             result = {
                 "prediction": "MALIGNANT" if pred_class == 1 else "BENIGN", "pred_int": pred_class, "confidence": confidence,

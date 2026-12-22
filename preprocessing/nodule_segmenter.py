@@ -41,13 +41,15 @@ class AnatomicalNoduleSegmenter:
         self,
         hu_lung_min: float = -950.0,
         hu_lung_max: float = -400.0,
-        nodule_hu_min: float = -400.0,   # lower to ~-700 for sub-solid nodules (seed-guided use only)
+        nodule_hu_min: float = -400.0,
+        subsolid_hu_min: float = -700.0,  # ground-glass boundary; used only around a seed point
         nodule_hu_max: float = 1500.0,   # includes calcified nodules
         lung_closing_px: int = 15,       # closes juxtapleural notches in the lung mask
     ):
         self.hu_lung_min = hu_lung_min
         self.hu_lung_max = hu_lung_max
         self.nodule_hu_min = nodule_hu_min
+        self.subsolid_hu_min = subsolid_hu_min
         self.nodule_hu_max = nodule_hu_max
         self.lung_closing_px = lung_closing_px
 
@@ -79,6 +81,43 @@ class AnatomicalNoduleSegmenter:
         cv2.drawContours(filled, contours, -1, 1, -1)
         return filled
 
+    def _subsolid_mask_at_seed(
+        self,
+        slice_hu: np.ndarray,
+        lung: np.ndarray,
+        solid: np.ndarray,
+        seed: Tuple[int, int],
+        mm_per_px: float,
+    ) -> Optional[np.ndarray]:
+        """
+        Ground-glass or part-solid nodule containing the seed, or None when the seed is not on
+        one. A thin sub-solid rim is just the blurred edge of a solid nodule, so the larger
+        outline is used only when it extends well beyond the solid core.
+        """
+        def disc(radius_mm: float) -> np.ndarray:
+            r = max(1, int(round(radius_mm / mm_per_px)))
+            return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+
+        smooth = cv2.GaussianBlur(slice_hu.astype(np.float32), (0, 0), 1.0)   # lung noise would cross the low threshold
+        gg = ((smooth >= self.subsolid_hu_min) & (slice_hu <= self.nodule_hu_max) & (lung == 1)).astype(np.uint8)
+        gg = cv2.morphologyEx(gg, cv2.MORPH_OPEN, disc(1.5))                  # detach thin vessels
+        _, lab = cv2.connectedComponents(gg, connectivity=8)
+        label = int(lab[seed[1], seed[0]])
+        if label == 0:
+            return None
+        whole = (lab == label).astype(np.uint8)
+        area = float(whole.sum())
+        diameter = 2.0 * np.sqrt(area / np.pi) * mm_per_px
+        if not self.MIN_NODULE_DIAMETER_MM <= diameter <= self.MAX_NODULE_DIAMETER_MM:
+            return None
+
+        core = solid & whole
+        if core.any():
+            halo = whole & (1 - cv2.dilate(core, disc(1.5)))
+            if halo.sum() < 0.25 * area:
+                return None                                                   # solid nodule: keep the solid outline
+        return whole
+
     def segment_candidate_roi(
         self,
         slice_hu: np.ndarray,
@@ -96,6 +135,7 @@ class AnatomicalNoduleSegmenter:
         nodules on the slice that choice is arbitrary.
         spacing_mm (row, col) enables size limits in mm; otherwise limits are
         applied as a fraction of the image.
+        Ground-glass and part-solid nodules need BOTH seed_point and spacing_mm.
         """
         h, w = slice_hu.shape[:2]
         full_mask = np.zeros((h, w), dtype=np.uint8)
@@ -117,11 +157,18 @@ class AnatomicalNoduleSegmenter:
         cand = cv2.morphologyEx(cand, cv2.MORPH_OPEN, kernel)
         cand = cv2.morphologyEx(cand, cv2.MORPH_CLOSE, kernel)
 
+        mm_per_px = float(np.sqrt(spacing_mm[0] * spacing_mm[1])) if spacing_mm else None
+
+        if seed_point is not None and mm_per_px and roi_bbox is None:
+            sx, sy = int(seed_point[0]), int(seed_point[1])
+            if 0 <= sx < w and 0 <= sy < h:
+                subsolid = self._subsolid_mask_at_seed(slice_hu, lung, cand, (sx, sy), mm_per_px)
+                if subsolid is not None:
+                    return subsolid
+
         n, lab, stats, cents = cv2.connectedComponentsWithStats(cand, connectivity=8)
         if n <= 1:
             return full_mask
-
-        mm_per_px = float(np.sqrt(spacing_mm[0] * spacing_mm[1])) if spacing_mm else None
 
         def eq_diam_mm(area_px: float) -> Optional[float]:
             return 2.0 * np.sqrt(area_px / np.pi) * mm_per_px if mm_per_px else None
@@ -252,9 +299,16 @@ class AnatomicalNoduleSegmenter:
         solid_ratio = float(solid_pixels.sum()) / float(max(1, len(nodule_hu)))
         ctr = float(np.sqrt(solid_ratio))  # 1D linear ratio
 
-        if ctr >= 0.95:
+        # Type is judged without the ~1 mm edge, where blurring makes solid nodules look sub-solid
+        edge = max(1, int(round(1.0 / float(np.sqrt(spacing_mm[0] * spacing_mm[1])))))
+        inner = cv2.erode(nodule_mask.astype(np.uint8),
+                          cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * edge + 1, 2 * edge + 1)))
+        inner_hu = slice_hu[inner == 1] if inner.sum() >= 5 else nodule_hu
+        type_ratio = float(np.sqrt(np.mean(inner_hu >= -150.0)))
+
+        if type_ratio >= 0.95:
             attenuation = "solid"
-        elif ctr <= 0.05:
+        elif type_ratio <= 0.05:
             attenuation = "ground_glass"
         else:
             attenuation = "part_solid"

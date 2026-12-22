@@ -174,6 +174,8 @@ def train_production_weights(
     best_path = out_dir / "best_model.pth"
 
     torch.save(best_weights, best_path)
+    # Metadata from an earlier LIDC run would mislabel these synthetic weights in the app and reports
+    best_path.with_suffix(".meta.json").unlink(missing_ok=True)
     file_size_kb = best_path.stat().st_size / 1024.0
     print(f"      [OK] Saved production weights: {best_path} ({file_size_kb:.1f} KB)")
 

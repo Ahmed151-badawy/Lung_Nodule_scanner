@@ -12,6 +12,21 @@ from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 
 
+def training_data_notice(model_path: str = "model/best_model.pth") -> str:
+    """What the model was trained on, for every report and API response.
+    Weights without a metadata sidecar are the synthetic prototype (scripts/train_baseline.py)."""
+    from model.model import load_model_meta      # imported late: pulls in torch
+
+    if not Path(model_path).exists():
+        return "No model weights are installed: any model output is simulated and has no clinical meaning."
+    meta = load_model_meta(model_path)
+    if not meta:
+        return ("The model was trained on synthetic drawings, not patient scans. "
+                "Its benign/malignant output and confidence have no clinical meaning.")
+    return (f"The model was trained on {meta.get('data', 'unspecified data')} "
+            f"(labels: {meta.get('label_definition', 'not specified')}). Research use only; not clinically validated.")
+
+
 class ClinicalLineageTracker:
     """Computes and seals immutable provenance signatures for reports and APIs."""
 
@@ -66,6 +81,7 @@ class ClinicalLineageTracker:
 
         return {
             "model_sha256": model_sha,
+            "training_data": training_data_notice(model_path),
             "pipeline_git_sha": git_sha,
             "sop_instance_uid": str(meta.get("sop_instance_uid", "NOT_SPECIFIED")),
             "series_instance_uid": str(meta.get("series_instance_uid", "NOT_SPECIFIED")),

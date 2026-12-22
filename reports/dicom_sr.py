@@ -15,13 +15,21 @@ from pathlib import Path
 from datetime import datetime
 from typing import Dict, Any, Optional
 
+import pydicom
 from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
 from pydicom.sequence import Sequence
 from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 
-from reports.lineage import ClinicalLineageTracker
+from reports.lineage import ClinicalLineageTracker, training_data_notice
 
 BASIC_TEXT_SR_UID = "1.2.840.10008.5.1.4.1.1.88.11"
+
+# pydicom 3.0 renamed save_as(write_like_original=False) to enforce_file_format=True;
+# the old keyword warns in 3.x and is removed in 4.0. requirements.txt still allows 2.4.
+_PYDICOM_MAJOR = int(pydicom.__version__.split(".")[0])
+_STRICT_WRITE_KWARGS = (
+    {"enforce_file_format": True} if _PYDICOM_MAJOR >= 3 else {"write_like_original": False}
+)
 
 
 def _code(value: str, scheme: str, meaning: str) -> Dataset:
@@ -110,6 +118,7 @@ def create_dicom_sr_report(
 
     items = [
         _text_item("Status", "RESEARCH USE ONLY - NOT FOR DIAGNOSTIC USE. Algorithm output, unverified by a radiologist."),
+        _text_item("Model training data", training_data_notice()),
         _text_item("Model output", f"{analysis_result.get('prediction', 'UNKNOWN')} "
                                    f"(model confidence {_fmt(analysis_result.get('confidence'), '.1%')})"),
         _text_item("Shape features", f"equivalent diameter {_fmt(features.get('size_mm'))} mm; "
@@ -134,5 +143,5 @@ def create_dicom_sr_report(
 
     out_file = Path(save_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    ds.save_as(str(out_file), write_like_original=False)
+    ds.save_as(str(out_file), **_STRICT_WRITE_KWARGS)
     return str(out_file)
