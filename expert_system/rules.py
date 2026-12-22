@@ -53,24 +53,44 @@ class FleischnerSocietyGuidelines2017:
                 "guideline": "Fleischner 2017",
                 "tier": "Indeterminate",
                 "recommendation": (
-                    "Physical size in millimeters is unavailable (missing DICOM PixelSpacing). "
-                    "Calibrate spatial resolution before applying Fleischner guideline thresholds."
+                    "No nodule size in millimeters is available (no nodule located, or DICOM PixelSpacing missing). "
+                    "Fleischner guideline thresholds cannot be applied."
                 ),
-                "follow_up_interval": "Requires spatial calibration",
+                "follow_up_interval": "Requires a nodule measurement",
                 "exclusions": FleischnerSocietyGuidelines2017.EXCLUSION_CRITERIA
             }
 
+        # The guideline's size classes apply to the mean diameter rounded to the nearest whole mm
+        measured_mm, size_mm = size_mm, float(np.floor(size_mm + 0.5))
+
         # 1. Subsolid Nodules
+        if is_multiple and nodule_type in ("ground_glass", "part_solid"):
+            if size_mm < 6.0:
+                rec = "CT follow-up at 3–6 months. If stable, consider CT at 2 and 4 years."
+                interval = "3-6 months, then consider 2 and 4 years"
+            else:
+                rec = "CT follow-up at 3–6 months. Subsequent management based on the most suspicious nodule(s)."
+                interval = "3-6 months"
+            return {
+                "guideline": "Fleischner 2017 (Multiple subsolid)",
+                "size_mm": measured_mm,
+                "tier": "< 6 mm (Multiple)" if size_mm < 6.0 else ">= 6 mm (Multiple)",
+                "is_multiple": True,
+                "recommendation": rec,
+                "follow_up_interval": interval,
+                "exclusions": FleischnerSocietyGuidelines2017.EXCLUSION_CRITERIA
+            }
+
         if nodule_type == "ground_glass":
             if size_mm < 6.0:
-                rec = "No routine CT follow-up required."
+                rec = "No routine CT follow-up required. In certain suspicious nodules, consider CT at 2 and 4 years."
                 interval = "None"
             else:
                 rec = "CT follow-up at 6–12 months to confirm persistence, then CT every 2 years until 5 years."
                 interval = "6-12 months, then every 2 years"
             return {
                 "guideline": "Fleischner 2017 (Ground-glass)",
-                "size_mm": size_mm,
+                "size_mm": measured_mm,
                 "tier": "< 6 mm" if size_mm < 6.0 else ">= 6 mm",
                 "recommendation": rec,
                 "follow_up_interval": interval,
@@ -84,12 +104,13 @@ class FleischnerSocietyGuidelines2017:
             else:
                 rec = (
                     "CT follow-up at 3–6 months to confirm persistence. "
-                    "If persistent and solid component >= 6 mm, consider PET/CT or tissue sampling."
+                    "If unchanged and the solid component remains < 6 mm, annual CT for 5 years. "
+                    "A persistent solid component >= 6 mm is highly suspicious: consider PET/CT or tissue sampling."
                 )
-                interval = "3-6 months"
+                interval = "3-6 months, then annually for 5 years if solid component < 6 mm"
             return {
                 "guideline": "Fleischner 2017 (Part-solid)",
-                "size_mm": size_mm,
+                "size_mm": measured_mm,
                 "tier": "< 6 mm" if size_mm < 6.0 else ">= 6 mm",
                 "recommendation": rec,
                 "follow_up_interval": interval,
@@ -109,11 +130,11 @@ class FleischnerSocietyGuidelines2017:
 
             elif 6.0 <= size_mm <= 8.0:
                 if is_high_risk_patient:
-                    rec = "CT follow-up at 6–12 months, then consider follow-up CT at 18–24 months."
+                    rec = "CT follow-up at 6–12 months, then CT at 18–24 months."
                     interval = "6-12 months, then 18-24 months"
                 else:
-                    rec = "CT follow-up at 6–12 months; consider follow-up CT at 18–24 months if stable."
-                    interval = "6-12 months"
+                    rec = "CT follow-up at 6–12 months, then consider CT at 18–24 months."
+                    interval = "6-12 months, then consider 18-24 months"
                 tier = "6-8 mm"
 
             else:  # > 8.0 mm
@@ -134,22 +155,19 @@ class FleischnerSocietyGuidelines2017:
                     interval = "None"
                 tier = "< 6 mm (Multiple)"
 
-            elif 6.0 <= size_mm <= 8.0:
-                rec = "CT follow-up at 3–6 months, then subsequent CT at 18–24 months if stable."
-                interval = "3-6 months, then 18-24 months"
-                tier = "6-8 mm (Multiple)"
-
-            else:  # > 8.0 mm
-                rec = (
-                    "CT follow-up at 3–6 months, then at 18–24 months; "
-                    "consider PET/CT or biopsy for dominant suspicious nodule."
-                )
-                interval = "3-6 months / PET-CT"
-                tier = "> 8 mm (Multiple)"
+            else:  # same intervals for 6-8 mm and > 8 mm
+                if is_high_risk_patient:
+                    rec = "CT follow-up at 3–6 months, then CT at 18–24 months."
+                    interval = "3-6 months, then 18-24 months"
+                else:
+                    rec = "CT follow-up at 3–6 months, then consider CT at 18–24 months."
+                    interval = "3-6 months, then consider 18-24 months"
+                rec += " Use the most suspicious nodule as the guide to management."
+                tier = "6-8 mm (Multiple)" if size_mm <= 8.0 else "> 8 mm (Multiple)"
 
         return {
             "guideline": "Fleischner 2017 (Solid)",
-            "size_mm": size_mm,
+            "size_mm": measured_mm,
             "tier": tier,
             "is_multiple": is_multiple,
             "patient_risk": "High" if is_high_risk_patient else "Low",
@@ -252,13 +270,19 @@ def apply_expert_rules(
     prediction: int,
     confidence: float,
     features: Dict[str, Any],
-    is_high_risk_patient: bool = False,
+    is_high_risk_patient: Optional[bool] = None,
     is_multiple: bool = False,
+    nodule_type: Optional[str] = None,
     **kwargs: Any
 ) -> Dict[str, Any]:
     """
     Synthesize complete clinical expert system review.
     Integrates genuine Fleischner 2017 guidelines with clearly designated heuristic score.
+
+    confidence: probability of the PREDICTED class (not always P(malignant)).
+    is_high_risk_patient: None = not stated. Low risk is never assumed: when the advice
+        depends on the risk group, both alternatives are returned.
+    nodule_type: 'solid', 'part_solid' or 'ground_glass' from the segmenter (None -> solid).
     """
     if "is_high_risk" in kwargs:
         is_high_risk_patient = bool(kwargs["is_high_risk"])
@@ -269,15 +293,23 @@ def apply_expert_rules(
 
     # Fleischner evaluation
     size_mm = features.get('size_mm')
-    texture = features.get('texture', 'homogeneous')
-    nodule_type = "ground_glass" if texture == 'ground-glass' else "solid"
 
-    fleischner_eval = FleischnerSocietyGuidelines2017.evaluate(
-        size_mm=size_mm,
-        is_multiple=is_multiple,
-        is_high_risk_patient=is_high_risk_patient,
-        nodule_type=nodule_type
-    )
+    def lookup(high_risk: bool) -> Dict[str, Any]:
+        return FleischnerSocietyGuidelines2017.evaluate(
+            size_mm=size_mm,
+            is_multiple=is_multiple,
+            is_high_risk_patient=high_risk,
+            nodule_type=nodule_type or "solid"
+        )
+
+    fleischner_eval = lookup(bool(is_high_risk_patient))
+    if is_high_risk_patient is None:
+        high = lookup(True)
+        if "patient_risk" in fleischner_eval:
+            fleischner_eval["patient_risk"] = "Not stated"
+        for key in ("recommendation", "follow_up_interval"):
+            if fleischner_eval[key] != high[key]:
+                fleischner_eval[key] = f"Low-risk patient: {fleischner_eval[key]} | High-risk patient: {high[key]}"
 
     # Key Contributing Risk Factors
     factors = []

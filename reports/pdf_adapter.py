@@ -216,6 +216,13 @@ class PDFAdapter:
         features = analysis_result.get('features', {})
         expert = analysis_result.get('expert_analysis', {})
         
+        # Size must come from the segmented nodule; whole-image features measure the body instead
+        recist = analysis_result.get('recist')
+        if recist is not None:
+            size_mm = recist.equivalent_diameter_mm
+        else:
+            size_mm = features.get('size_mm') if features.get('source') == 'nodule_mask' else None
+
         # Create single region
         region = {
             'center': features.get('center', (128, 128)),
@@ -224,7 +231,7 @@ class PDFAdapter:
             'malignancy_score': float(analysis_result.get('confidence', 0.0)),
             
             'features': {
-                'size_mm': features.get('size_mm', features.get('size')),
+                'size_mm': size_mm,
                 'sphericity': features.get('sphericity', 0.8),
                 'margin': features.get('margin', 'smooth'),
                 'texture': features.get('texture', 'homogeneous'),
@@ -236,6 +243,8 @@ class PDFAdapter:
                 'risk_level': expert.get('risk_level', 'UNKNOWN'),
                 'recommendation': expert.get('recommendation', 'Further evaluation needed'),
                 'factors': expert.get('factors', []),
+                'risk_score': expert.get('risk_score'),
+                'follow_up_interval': expert.get('follow_up_interval'),
             },
             
             'prediction': analysis_result.get('prediction', 'UNKNOWN'),

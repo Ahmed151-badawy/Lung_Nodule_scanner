@@ -7,7 +7,10 @@
 [![Docker](https://img.shields.io/badge/Docker-Supported-2496ed.svg)](https://www.docker.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-An end-to-end, clinically calibrated Computer-Aided Detection & Diagnosis (CADe/CADx) platform for thoracic Computed Tomography (CT) scans. Combines deep learning with evidence-based clinical guidelines (**Fleischner Society 2017** and **Brock University / PanCan Model**) and medical imaging standards (**DICOM Part 10 Structured Reporting**).
+A research prototype for measuring and assessing a single lung nodule on one CT slice. It combines a small CNN with the **Fleischner Society 2017** follow-up rules and the **Brock (PanCan)** risk model, and exports DICOM Structured Reports and PDF reports.
+
+> [!WARNING]
+> **The included model was trained on synthetic drawings, not patient scans.** Its benign/malignant output, confidence and saliency maps have no clinical meaning, and its score is known to rise with image noise. The app, reports and API state this in their output. Nothing in this project has been validated on real CT data. See [Training on Real Data](#-training-on-real-data).
 
 ---
 
@@ -22,22 +25,21 @@ An end-to-end, clinically calibrated Computer-Aided Detection & Diagnosis (CADe/
   - [2. FastAPI REST Microservice](#2-fastapi-rest-microservice)
   - [3. Docker Container](#3-docker-container)
   - [4. End-to-End Pipeline Verification](#4-end-to-end-pipeline-verification)
+- [Training on Real Data](#-training-on-real-data)
 - [Testing & Quality Assurance](#-testing--quality-assurance)
 - [Regulatory & Clinical Disclaimer](#-regulatory--clinical-disclaimer)
-
-A research-prototype Computer-Aided Diagnosis (CADx) and decision-support
-system for thoracic CT scans. It combines a lightweight CNN with the
-Fleischner Society 2017 guidelines and the Brock (PanCan) risk model, and
-exports DICOM Structured Reports and PDF reports.
 
 ## Key Features
 
 - **DICOM ingestion:** Reads 16-bit DICOM with pydicom, converts to
   Hounsfield Units using rescale slope and intercept, and applies a lung
   window (center -600 HU, width 1500 HU).
-- **Quality gate:** Rejects non-CT modalities and empty air slices
-  (below -900 HU) before inference.
-- **2.5D input:** Stacks three adjacent axial slices (z-1, z, z+1).
+- **PNG/JPG input:** Brightness is converted back to approximate HU, assuming
+  the image was saved with the standard lung window above. Prefer DICOM.
+- **Quality gate:** The desktop app and `/predict` reject non-CT DICOM files,
+  slices without soft tissue, and slices with too little lung.
+- **Single-slice input:** The included model reads one whole axial slice.
+  Code for three-slice (2.5D) input exists, but no trained model uses it.
 - **Compact CNN:** `NoduleCNN` has 388,577 parameters (1-channel) and
   389,153 (3-channel). Global Average Pooling replaces a 33.5M-parameter
   dense layer and makes it resolution-agnostic.
@@ -46,19 +48,23 @@ exports DICOM Structured Reports and PDF reports.
   not smaller or faster, because only MatMul/Gemm layers are quantized
   and most weights are in Conv2d layers.
 - **Temperature scaling:** Implemented as a PyTorch module. The stored
-  temperature in `model/calibrator.pth` is 0.913. No before/after ECE
-  benchmark is included.
+  temperature in `model/calibrator.pth` is 0.913. It was fitted on synthetic
+  data, so the confidence is not clinically calibrated.
 - **Explainability:** Grad-CAM, Grad-CAM++, Score-CAM and Integrated
   Gradients, with context-managed hooks. Hook cleanup is covered by tests.
 - **Morphometry:** RECIST 1.1 longest and perpendicular diameters and
   Consolidation-to-Tumor Ratio, measured on a single axial slice by
-  region growing. Spiculation is a 2D contour heuristic.
-- **Clinical rules:** Fleischner 2017 decision rules and the Brock
+  HU thresholding. Ground-glass and part-solid nodules need a seed point and
+  pixel spacing. Tested on synthetic slices only. Spiculation is a 2D contour
+  heuristic.
+- **Clinical rules:** Fleischner 2017 lookup by size, nodule type, number of
+  nodules and patient risk group (if the risk group is not stated, both
+  options are shown), and the Brock
   (PanCan) logistic model (age, sex, family history, emphysema, size,
   lobe, spiculation).
 - **Reporting:** DICOM Basic Text Structured Reports and multi-page PDF
-  reports (ReportLab), each stamped with the model SHA-256, Git commit
-  SHA and SeriesInstanceUID.
+  reports (ReportLab), each stating what the model was trained on and
+  stamped with the model SHA-256 and Git commit SHA.
 - **Interfaces:** Tkinter desktop viewer and a FastAPI service
   (`/health`, `/predict`, `/explain`) with Docker and Docker Compose.
   
@@ -69,12 +75,12 @@ flowchart TD
     A["Raw Thoracic CT Scan (DICOM)"] --> B["HU Conversion & Pulmonary Windowing\n(L: -600 HU, W: 1500 HU)"]
     B --> C{"Input Quality Gate & OOD Detector"}
     C -- "Invalid / Out of Bounds" --> C_Reject["Reject Slice / Flag Warning"]
-    C -- "Valid Parenchyma" --> D["2.5D Axial Multi-Slice Stacking\n(z-1, z, z+1)"]
+    C -- "Valid Parenchyma" --> D["Single Axial Slice\n(256 x 256)"]
     
     D --> E["NoduleCNN Classifier\n(GAP Head, ~388K params)"]
     E --> F["Logits"]
-    F --> G["Temperature Scaling Calibrator\n(Minimizes ECE)"]
-    G --> H["Calibrated Malignancy Probability"]
+    F --> G["Temperature Scaling"]
+    G --> H["Model Score\n(synthetic training: no clinical meaning)"]
 
     D --> I["Explainability Engine\n(Grad-CAM / Grad-CAM++ / Score-CAM)"]
     I --> J["Saliency Heatmap Overlay"]
@@ -86,21 +92,22 @@ flowchart TD
     N --> O["Fleischner Society 2017 Guidance"]
     N --> P["Brock (PanCan) Risk Calculation"]
 
-    H & J & L & O & P --> Q["Clinical Lineage Stamping\n(SHA-256 + Git SHA + DICOM UID)"]
+    H & J & L & O & P --> Q["Provenance Stamping\n(training data + SHA-256 + Git SHA)"]
     Q --> R1["PACS Desktop Interface (Tkinter)"]
     Q --> R2["FastAPI REST Microservice"]
-    Q --> R3["DICOM Part 10 SR (TID 1500)"]
-    Q --> R4["Clinical PDF Diagnostic Report"]
+    Q --> R3["DICOM Basic Text SR"]
+    Q --> R4["PDF Research Report"]
 ```
 
 ---
 
 ## 🔬 Clinical & Scientific Foundation
 
-1. **Fleischner Society 2017 Guidelines:** *Bankier AA, et al. Recommendations for Measuring Pulmonary Nodules at CT: A Statement from the Fleischner Society. Radiology 2017; 288(3):899-906.*
-2. **Brock University / PanCan Risk Model:** *McWilliams A, et al. Probability of Cancer in Pulmonary Nodules Detected on First Screening CT. N Engl J Med 2013; 369:910-919.*
-3. **RECIST 1.1 Criteria:** *Eisenhauer EA, et al. New response evaluation criteria in solid tumours: Revised RECIST guideline (version 1.1). Eur J Cancer 2009; 45(2):228-247.*
-4. **LIDC-IDRI Cohort:** *Armato SG 3rd, et al. The Lung Image Database Consortium (LIDC) and Image Database Resource Initiative (IDRI). Med Phys 2011; 38(2):915-931.*
+1. **Fleischner Society 2017 Guidelines (follow-up rules):** *MacMahon H, et al. Guidelines for Management of Incidental Pulmonary Nodules Detected on CT Images: From the Fleischner Society 2017. Radiology 2017; 284(1):228-243.*
+2. **Fleischner Society nodule measurement:** *Bankier AA, et al. Recommendations for Measuring Pulmonary Nodules at CT: A Statement from the Fleischner Society. Radiology 2017; 285(2):584-600.*
+3. **Brock University / PanCan Risk Model:** *McWilliams A, et al. Probability of Cancer in Pulmonary Nodules Detected on First Screening CT. N Engl J Med 2013; 369:910-919.*
+4. **RECIST 1.1 Criteria:** *Eisenhauer EA, et al. New response evaluation criteria in solid tumours: Revised RECIST guideline (version 1.1). Eur J Cancer 2009; 45(2):228-247.*
+5. **LIDC-IDRI Cohort** (intended training data, not used yet): *Armato SG 3rd, et al. The Lung Image Database Consortium (LIDC) and Image Database Resource Initiative (IDRI). Med Phys 2011; 38(2):915-931.*
 
 ---
 
@@ -119,8 +126,8 @@ flowchart TD
 │   └── gradcam.py              # Context-managed Grad-CAM & Grad-CAM++
 ├── model/                      # PyTorch neural network definitions & weights
 │   ├── model.py                # NoduleCNN architecture & inference pipeline
-│   ├── best_model.pth          # Calibrated checkpoint
-│   └── calibrator.pth          # Learned temperature parameter
+│   ├── best_model.pth          # Prototype weights (synthetic training data)
+│   └── calibrator.pth          # Temperature fitted on synthetic data
 ├── preprocessing/              # Medical image transformation & segmentation
 │   ├── nodule_segmenter.py     # RECIST 1.1 morphometry & CTR calculation
 │   └── volume_ood.py           # 2.5D context stacker & HU OOD quality gate
@@ -130,13 +137,15 @@ flowchart TD
 │   └── pdf_adapter.py          # Multipage ReportLab clinical PDF generator
 ├── scripts/                    # Verification, ONNX export, and training
 │   ├── export_onnx.py          # PyTorch to ONNX quantization exporter
-│   ├── train_lidc.py           # Patient-disjoint training pipeline
+│   ├── train_baseline.py       # Synthetic-data training (source of the included weights)
+│   ├── build_lidc_crops.py     # LIDC-IDRI nodule patches (not yet run on real data)
+│   ├── train_lidc.py           # Patient-disjoint LIDC training (not yet run on real data)
 │   └── verify_e2e.py           # End-to-end integration smoke test
-├── service/                    # Production REST Microservice
+├── service/                    # REST microservice
 │   └── app.py                  # FastAPI server with /health, /predict, /explain
 ├── tests/                      # Automated unit and integration test suite
 ├── utils/                      # DICOM I/O, windowing, and metric utilities
-├── Dockerfile                  # Production container definition
+├── Dockerfile                  # Container definition
 ├── docker-compose.yml          # Container orchestration configuration
 ├── gui.py                      # Multi-threaded desktop PACS viewer
 ├── requirements.txt            # Python dependencies
@@ -181,7 +190,7 @@ python gui.py
 *(Or double-click `start.bat` on Windows and select Option `1`)*
 
 ### 2. FastAPI REST Microservice
-Run the high-performance async microservice:
+Run the REST service:
 
 ```bash
 uvicorn service.app:app --host 0.0.0.0 --port 8000 --reload
@@ -192,8 +201,8 @@ Interactive OpenAPI documentation will be accessible at:
 
 #### Example Endpoint Usage:
 * `GET /health` - Checks model readiness, device, and service status.
-* `POST /predict` - Uploads a CT slice (DICOM or image), returns calibrated probability, RECIST measurements, and Brock risk tier.
-* `POST /explain` - Returns base64-encoded Grad-CAM saliency heatmaps with localization coordinates.
+* `POST /predict` - Uploads a CT slice (DICOM or image) with an optional nodule position (`seed_x`, `seed_y`) and patient details; returns the model score, measurements, Brock estimate and Fleischner lookup.
+* `POST /explain` - Uploads an 8-bit image (not DICOM), returns a base64-encoded Grad-CAM saliency overlay.
 
 ### 3. Docker Container
 Build and start the containerized service:
@@ -207,7 +216,7 @@ curl -f http://localhost:8000/health
 ```
 
 ### 4. End-to-End Pipeline Verification
-Execute the full verification harness (synthesizes calibrated CT slice, tests quality gate, generates Grad-CAM, computes RECIST 1.1 & Brock risk, and produces PDF/DICOM SR reports in `dist/`):
+Run the end-to-end smoke test (draws a synthetic CT slice, tests quality gate, generates Grad-CAM, computes RECIST 1.1 & Brock risk, and produces PDF/DICOM SR reports in `dist/`):
 
 ```bash
 python scripts/verify_e2e.py
@@ -215,17 +224,33 @@ python scripts/verify_e2e.py
 
 ---
 
+## 🧠 Training on Real Data
+
+The LIDC-IDRI pipeline is written but has not been run on real data yet:
+
+```bash
+pip install pylidc
+python scripts/build_lidc_crops.py --limit 3 --preview 12   # check preview.png first
+python scripts/build_lidc_crops.py
+python scripts/train_lidc.py
+```
+
+Training writes `model/best_model.meta.json`; the app and reports then describe the new training data automatically. LIDC labels are radiologists' ratings of suspicion, not biopsy results, so clinical claims would still need pathology-confirmed data and independent validation.
+
+---
+
 ## 🧪 Testing & Quality Assurance
 
-The codebase includes an automated test suite comprising 56 unit and integration tests covering:
+The automated tests use synthetic images only. They check that the software behaves as intended, not that its results are clinically accurate. They cover:
 * Model parameter limits (<1M params) and spatial-resolution invariance.
-* Memory-leak-free context lifecycle of Grad-CAM hooks.
+* Cleanup of Grad-CAM hooks.
 * Temperature scaling numerical correctness and ECE calculations.
 * DICOM slope/intercept conversion and HU window boundary clipping.
-* Out-of-distribution quality gating (empty air scans & non-CT modality rejection).
+* Out-of-distribution quality gating (empty air scans & non-CT modality rejection), including DICOM and PNG uploads.
 * RECIST 1.1 dual-axis accuracy and Consolidation-to-Tumor Ratio (CTR).
+* Fleischner inputs: nodule type, number of nodules and risk group.
 * Brock University (PanCan) risk calculator boundaries.
-* DICOM Part 10 SR tag generation and ReportLab PDF creation.
+* DICOM Part 10 SR tag generation, ReportLab PDF creation and the training-data notice.
 
 Run all tests via `unittest`:
 
