@@ -7,7 +7,8 @@ Also reports a diameter-only baseline: if the CNN cannot beat "bigger = more mal
 it has learned nothing beyond size.
 Outputs: model/best_model.pth, model/calibrator.pth, model/best_model.meta.json, model/splits.json
 
-*** Not run against real data by the author of this patch; expect to tune hyper-parameters. ***
+First run on real data: the CNN did not beat the diameter-only baseline (see README). Tune on the
+validation split only, never on the test split.
 """
 import argparse, copy, json, random, subprocess, sys
 from datetime import datetime, timezone

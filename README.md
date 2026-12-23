@@ -107,7 +107,7 @@ flowchart TD
 2. **Fleischner Society nodule measurement:** *Bankier AA, et al. Recommendations for Measuring Pulmonary Nodules at CT: A Statement from the Fleischner Society. Radiology 2017; 285(2):584-600.*
 3. **Brock University / PanCan Risk Model:** *McWilliams A, et al. Probability of Cancer in Pulmonary Nodules Detected on First Screening CT. N Engl J Med 2013; 369:910-919.*
 4. **RECIST 1.1 Criteria:** *Eisenhauer EA, et al. New response evaluation criteria in solid tumours: Revised RECIST guideline (version 1.1). Eur J Cancer 2009; 45(2):228-247.*
-5. **LIDC-IDRI Cohort** (intended training data, not used yet): *Armato SG 3rd, et al. The Lung Image Database Consortium (LIDC) and Image Database Resource Initiative (IDRI). Med Phys 2011; 38(2):915-931.*
+5. **LIDC-IDRI Cohort** (used by the LIDC training scripts, not by the included model): *Armato SG 3rd, et al. The Lung Image Database Consortium (LIDC) and Image Database Resource Initiative (IDRI). Med Phys 2011; 38(2):915-931.* Data: *Armato SG 3rd, et al. Data From LIDC-IDRI. The Cancer Imaging Archive, 2015. doi:10.7937/K9/TCIA.2015.LO9QL9SX* (CC BY 3.0).
 
 ---
 
@@ -138,8 +138,8 @@ flowchart TD
 ├── scripts/                    # Verification, ONNX export, and training
 │   ├── export_onnx.py          # PyTorch to ONNX quantization exporter
 │   ├── train_baseline.py       # Synthetic-data training (source of the included weights)
-│   ├── build_lidc_crops.py     # LIDC-IDRI nodule patches (not yet run on real data)
-│   ├── train_lidc.py           # Patient-disjoint LIDC training (not yet run on real data)
+│   ├── build_lidc_crops.py     # LIDC-IDRI nodule patches
+│   ├── train_lidc.py           # Patient-disjoint LIDC training
 │   └── verify_e2e.py           # End-to-end integration smoke test
 ├── service/                    # REST microservice
 │   └── app.py                  # FastAPI server with /health, /predict, /explain
@@ -226,16 +226,25 @@ python scripts/verify_e2e.py
 
 ## 🧠 Training on Real Data
 
-The LIDC-IDRI pipeline is written but has not been run on real data yet:
+The LIDC-IDRI pipeline downloads only the CT slices it needs (about 1 GB of the 133 GB dataset) and runs on a CPU:
 
 ```bash
-pip install pylidc
-python scripts/build_lidc_crops.py --limit 3 --preview 12   # check preview.png first
-python scripts/build_lidc_crops.py
-python scripts/train_lidc.py
+pip install pylidc idc-index
+python scripts/build_lidc_crops.py --source archive --limit 10 --preview 12   # check data/lidc_crops/preview.png first
+python scripts/build_lidc_crops.py --source archive
+python scripts/train_lidc.py --out model/lidc_candidate
 ```
 
-Training writes `model/best_model.meta.json`; the app and reports then describe the new training data automatically. LIDC labels are radiologists' ratings of suspicion, not biopsy results, so clinical claims would still need pathology-confirmed data and independent validation.
+**First result (December 2026): not good enough to use.** 879 nodules from 535 patients, tested on 130 nodules from 81 patients not used in training:
+
+| Test-set AUROC | Value (95% CI) |
+|---|---|
+| CNN | 0.821 (0.726-0.908) |
+| Nodule diameter alone | 0.924 (0.862-0.978) |
+
+Two other random splits gave the same ranking, so the included model has not been replaced.
+
+To install a trained model, copy its `best_model.pth`, `best_model.meta.json` and `calibrator.pth` into `model/`; the app and reports then describe the new training data automatically. LIDC labels are radiologists' ratings of suspicion, not biopsy results, so clinical claims would still need pathology-confirmed data and independent validation.
 
 ---
 
