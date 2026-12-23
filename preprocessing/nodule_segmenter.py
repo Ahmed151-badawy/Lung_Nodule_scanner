@@ -45,7 +45,10 @@ class AnatomicalNoduleSegmenter:
         subsolid_hu_min: float = -700.0,  # ground-glass boundary; used only around a seed point
         nodule_hu_max: float = 1500.0,   # includes calcified nodules
         lung_closing_px: int = 15,       # closes juxtapleural notches in the lung mask
+        outline_model=None,              # preprocessing.nodule_unet.load_outline_model(); None = HU threshold only
     ):
+        self.outline_model = outline_model
+        self.method = "threshold"        # how the last outline was made: "network" or "threshold"
         self.hu_lung_min = hu_lung_min
         self.hu_lung_max = hu_lung_max
         self.nodule_hu_min = nodule_hu_min
@@ -136,7 +139,39 @@ class AnatomicalNoduleSegmenter:
         spacing_mm (row, col) enables size limits in mm; otherwise limits are
         applied as a fraction of the image.
         Ground-glass and part-solid nodules need BOTH seed_point and spacing_mm.
+
+        With an outline_model and spacing_mm, the network draws the outline: at the seed, or,
+        without a seed, at the candidate the threshold heuristic picked.
         """
+        if self.outline_model is None or spacing_mm is None or roi_bbox is not None:
+            self.method = "threshold"
+            return self._segment_by_threshold(slice_hu, seed_point, roi_bbox, spacing_mm, max_seed_distance_mm)
+
+        from preprocessing.nodule_unet import segment_at_seed
+        self.method = "network"
+        if seed_point is None:
+            candidate = self._segment_by_threshold(slice_hu, None, None, spacing_mm, max_seed_distance_mm)
+            if not candidate.any():
+                return candidate
+            ys, xs = np.nonzero(candidate)
+            seed_point = (float(xs.mean()), float(ys.mean()))
+        mask = segment_at_seed(self.outline_model, slice_hu.astype(np.float32), seed_point, spacing_mm)
+        diameter = 2.0 * np.sqrt(mask.sum() * spacing_mm[0] * spacing_mm[1] / np.pi)
+        if mask.any() and not self.MIN_NODULE_DIAMETER_MM <= diameter <= self.MAX_NODULE_DIAMETER_MM:
+            logger.warning("Rejected candidate: equivalent diameter %.1f mm outside [%.0f, %.0f] mm.",
+                           diameter, self.MIN_NODULE_DIAMETER_MM, self.MAX_NODULE_DIAMETER_MM)
+            return np.zeros_like(mask)
+        return mask
+
+    def _segment_by_threshold(
+        self,
+        slice_hu: np.ndarray,
+        seed_point: Optional[Tuple[int, int]],
+        roi_bbox: Optional[Tuple[int, int, int, int]],
+        spacing_mm: Optional[Tuple[float, float]],
+        max_seed_distance_mm: float,
+    ) -> np.ndarray:
+        """Fixed-HU segmentation: used without network weights, and to propose unseeded candidates."""
         h, w = slice_hu.shape[:2]
         full_mask = np.zeros((h, w), dtype=np.uint8)
 
@@ -303,12 +338,14 @@ class AnatomicalNoduleSegmenter:
         edge = max(1, int(round(1.0 / float(np.sqrt(spacing_mm[0] * spacing_mm[1])))))
         inner = cv2.erode(nodule_mask.astype(np.uint8),
                           cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * edge + 1, 2 * edge + 1)))
-        inner_hu = slice_hu[inner == 1] if inner.sum() >= 5 else nodule_hu
-        type_ratio = float(np.sqrt(np.mean(inner_hu >= -150.0)))
+        # Cut-offs chosen against LIDC radiologists' texture ratings (development patients)
+        smooth = cv2.GaussianBlur(slice_hu.astype(np.float32), (0, 0), 0.7 / float(np.sqrt(spacing_mm[0] * spacing_mm[1])))
+        inner_hu = smooth[inner == 1] if inner.sum() >= 5 else smooth[nodule_mask == 1]
+        dense_fraction = float(np.mean(inner_hu >= -350.0))
 
-        if type_ratio >= 0.95:
+        if dense_fraction >= 0.8:
             attenuation = "solid"
-        elif type_ratio <= 0.05:
+        elif dense_fraction <= 0.1:
             attenuation = "ground_glass"
         else:
             attenuation = "part_solid"

@@ -23,6 +23,7 @@ from explainability.calibration_and_saliency import ModelCalibrator
 from expert_system.rules import apply_expert_rules, CLINICAL_DISCLAIMER
 from expert_system.brock_model import BrockUniversityRiskCalculator
 from preprocessing.nodule_segmenter import AnatomicalNoduleSegmenter
+from preprocessing.nodule_unet import load_outline_model
 from preprocessing.volume_ood import CTQualityAndOODValidator
 from reports.pdf_adapter import generate_pdf_report
 from reports.dicom_sr import create_dicom_sr_report
@@ -503,7 +504,7 @@ class NoduleWorkstation:
     def _analysis_worker(self):
         try:
             spacing = self.image_metadata.get('pixel_spacing')
-            recist_meas, nodule_mask = None, None
+            recist_meas, nodule_mask, outline_method = None, None, None
             hu_slice = self.image_metadata.get('hu_slice')
             if hu_slice is None:
                 if self.current_image.dtype == np.uint8:
@@ -520,8 +521,9 @@ class NoduleWorkstation:
                 raise ValueError("This image did not pass the input quality check:\n" + "\n".join(reasons))
             try:
                 if spacing is not None:
-                    segmenter = AnatomicalNoduleSegmenter()
+                    segmenter = AnatomicalNoduleSegmenter(outline_model=load_outline_model())
                     nodule_mask = segmenter.segment_candidate_roi(hu_slice, seed_point=self._seed_snapshot, spacing_mm=spacing)
+                    outline_method = segmenter.method
                     if nodule_mask.sum() > 0:
                         recist_meas = segmenter.measure_recist_11(nodule_mask, hu_slice, spacing)
             except Exception as exc:
@@ -560,7 +562,7 @@ class NoduleWorkstation:
                 "image_path": self.current_image_path, "gradcam": gradcam_overlay, "metadata": self.image_metadata,
                 "is_demo": self.demo_mode, "nodule_mask": nodule_mask, "gradcam_is_patch": crop is not None,
                 "temperature": self.temperature, "calibrated": self.calibrated, "seed": self._seed_snapshot,
-                "had_patient_inputs": bool(self._risk_inputs),
+                "had_patient_inputs": bool(self._risk_inputs), "outline_method": outline_method,
             }
             self.root.after(0, self._on_analysis_success, result)
         except Exception as exc:
@@ -702,6 +704,11 @@ class NoduleWorkstation:
                              ("Equivalent diameter", f"{rec.equivalent_diameter_mm:.1f} mm"),
                              ("Estimated volume", f"{rec.volume_mm3_estimated / 1000:.2f} mL"),
                              ("Solid fraction (CTR)", f"{rec.consolidation_to_tumor_ratio:.2f}")])
+            how = ("Outline drawn by a network trained on radiologists' outlines." if res.get("outline_method") == "network"
+                   else "Outline drawn by a fixed HU threshold (less reliable).")
+            where = "" if res.get("seed") else " No seed was set: check that this is the nodule you mean."
+            tk.Label(c.body, text=how + where + " Check the red outline before using the size.", font=Fonts.micro,
+                     bg=T.SURFACE, fg=T.MUTED, wraplength=wrap, justify="left").pack(anchor="w", pady=(8, 0))
             for w in rec.warnings:
                 tk.Label(c.body, text=f"⚠  {w}", font=Fonts.small, bg=T.WARN_SOFT, fg=T.WARN, wraplength=wrap,
                          justify="left", padx=8, pady=5).pack(fill=tk.X, pady=(8, 0))
