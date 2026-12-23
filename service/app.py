@@ -28,6 +28,7 @@ from expert_system.rules import apply_expert_rules, CLINICAL_DISCLAIMER
 from expert_system.brock_model import BrockUniversityRiskCalculator, BrockRiskResult
 from preprocessing.volume_ood import CTQualityAndOODValidator
 from preprocessing.nodule_segmenter import AnatomicalNoduleSegmenter, RECISTMeasurement
+from preprocessing.nodule_unet import load_outline_model
 from reports.lineage import ClinicalLineageTracker
 from utils.image_utils import convert_to_hounsfield_units, lung_window_uint8_to_hu
 
@@ -94,6 +95,7 @@ class RECISTMeasurementSR(BaseModel):
     consolidation_to_tumor_ratio: Optional[float] = Field(None, description="CTR ratio (solid core / total)")
     attenuation_type: str = Field("solid", description="solid, part_solid, or ground_glass")
     estimated_volume_mm3: Optional[float] = Field(None, description="Spheroid volume approximation")
+    outline_method: str = Field("threshold", description="network (trained on radiologist outlines) or threshold")
     warnings: List[str] = Field(default_factory=list, description="Measurement plausibility warnings")
 
 
@@ -238,7 +240,7 @@ async def predict_nodule_endpoint(
     nodule_mask = None
     seed = (seed_x, seed_y) if (seed_x is not None and seed_y is not None) else None
     try:
-        segmenter = AnatomicalNoduleSegmenter()
+        segmenter = AnatomicalNoduleSegmenter(outline_model=load_outline_model())
         nodule_mask = segmenter.segment_candidate_roi(hu_slice, seed_point=seed, spacing_mm=spacing)
         if spacing is not None and nodule_mask.sum() > 0:
             recist_meas = segmenter.measure_recist_11(nodule_mask, hu_slice, spacing)
@@ -251,6 +253,7 @@ async def predict_nodule_endpoint(
                     consolidation_to_tumor_ratio=recist_meas.consolidation_to_tumor_ratio,
                     attenuation_type=recist_meas.attenuation_type,
                     estimated_volume_mm3=recist_meas.volume_mm3_estimated,
+                    outline_method=segmenter.method,
                     warnings=recist_meas.warnings
                 )
     except Exception as exc:

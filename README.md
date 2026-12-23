@@ -10,7 +10,7 @@
 A research prototype for measuring and assessing a single lung nodule on one CT slice. It combines a small CNN with the **Fleischner Society 2017** follow-up rules and the **Brock (PanCan)** risk model, and exports DICOM Structured Reports and PDF reports.
 
 > [!WARNING]
-> **The included model was trained on synthetic drawings, not patient scans.** Its benign/malignant output, confidence and saliency maps have no clinical meaning, and its score is known to rise with image noise. The app, reports and API state this in their output. Nothing in this project has been validated on real CT data. See [Training on Real Data](#-training-on-real-data).
+> **The included model was trained on synthetic drawings, not patient scans.** Its benign/malignant output, confidence and saliency maps have no clinical meaning, and its score is known to rise with image noise. The app, reports and API state this in their output. Only the nodule outline has been tested on real CT data; nothing is clinically validated. See [Training on Real Data](#-training-on-real-data).
 
 ---
 
@@ -53,10 +53,11 @@ A research prototype for measuring and assessing a single lung nodule on one CT 
 - **Explainability:** Grad-CAM, Grad-CAM++, Score-CAM and Integrated
   Gradients, with context-managed hooks. Hook cleanup is covered by tests.
 - **Morphometry:** RECIST 1.1 longest and perpendicular diameters and
-  Consolidation-to-Tumor Ratio, measured on a single axial slice by
-  HU thresholding. Ground-glass and part-solid nodules need a seed point and
-  pixel spacing. Tested on synthetic slices only. Spiculation is a 2D contour
-  heuristic.
+  Consolidation-to-Tumor Ratio, measured on a single axial slice. The
+  nodule is outlined by a small U-Net trained on LIDC-IDRI radiologist
+  outlines; without its weights, a fixed HU threshold is used. Click on the
+  nodule and check the outline: see [Outline Accuracy](#outline-accuracy).
+  Spiculation is a 2D contour heuristic.
 - **Clinical rules:** Fleischner 2017 lookup by size, nodule type, number of
   nodules and patient risk group (if the risk group is not stated, both
   options are shown), and the Brock
@@ -107,7 +108,7 @@ flowchart TD
 2. **Fleischner Society nodule measurement:** *Bankier AA, et al. Recommendations for Measuring Pulmonary Nodules at CT: A Statement from the Fleischner Society. Radiology 2017; 285(2):584-600.*
 3. **Brock University / PanCan Risk Model:** *McWilliams A, et al. Probability of Cancer in Pulmonary Nodules Detected on First Screening CT. N Engl J Med 2013; 369:910-919.*
 4. **RECIST 1.1 Criteria:** *Eisenhauer EA, et al. New response evaluation criteria in solid tumours: Revised RECIST guideline (version 1.1). Eur J Cancer 2009; 45(2):228-247.*
-5. **LIDC-IDRI Cohort** (intended training data, not used yet): *Armato SG 3rd, et al. The Lung Image Database Consortium (LIDC) and Image Database Resource Initiative (IDRI). Med Phys 2011; 38(2):915-931.*
+5. **LIDC-IDRI Cohort** (used by the LIDC training scripts, not by the included model): *Armato SG 3rd, et al. The Lung Image Database Consortium (LIDC) and Image Database Resource Initiative (IDRI). Med Phys 2011; 38(2):915-931.* Data: *Armato SG 3rd, et al. Data From LIDC-IDRI. The Cancer Imaging Archive, 2015. doi:10.7937/K9/TCIA.2015.LO9QL9SX* (CC BY 3.0).
 
 ---
 
@@ -127,9 +128,11 @@ flowchart TD
 ├── model/                      # PyTorch neural network definitions & weights
 │   ├── model.py                # NoduleCNN architecture & inference pipeline
 │   ├── best_model.pth          # Prototype weights (synthetic training data)
-│   └── calibrator.pth          # Temperature fitted on synthetic data
+│   ├── calibrator.pth          # Temperature fitted on synthetic data
+│   └── nodule_outline.pth      # Outline network trained on LIDC-IDRI
 ├── preprocessing/              # Medical image transformation & segmentation
 │   ├── nodule_segmenter.py     # RECIST 1.1 morphometry & CTR calculation
+│   ├── nodule_unet.py          # Nodule outline network
 │   └── volume_ood.py           # 2.5D context stacker & HU OOD quality gate
 ├── reports/                    # Clinical documentation and PACS outputs
 │   ├── dicom_sr.py             # DICOM Part 10 Structured Reporting (SR)
@@ -138,8 +141,10 @@ flowchart TD
 ├── scripts/                    # Verification, ONNX export, and training
 │   ├── export_onnx.py          # PyTorch to ONNX quantization exporter
 │   ├── train_baseline.py       # Synthetic-data training (source of the included weights)
-│   ├── build_lidc_crops.py     # LIDC-IDRI nodule patches (not yet run on real data)
-│   ├── train_lidc.py           # Patient-disjoint LIDC training (not yet run on real data)
+│   ├── build_lidc_crops.py     # LIDC-IDRI nodule patches
+│   ├── fetch_lidc_slices.py    # Full slices for the outline network
+│   ├── train_segmenter.py      # Outline network: training and evaluation
+│   ├── train_lidc.py           # Patient-disjoint LIDC training
 │   └── verify_e2e.py           # End-to-end integration smoke test
 ├── service/                    # REST microservice
 │   └── app.py                  # FastAPI server with /health, /predict, /explain
@@ -226,16 +231,38 @@ python scripts/verify_e2e.py
 
 ## 🧠 Training on Real Data
 
-The LIDC-IDRI pipeline is written but has not been run on real data yet:
+The LIDC-IDRI pipeline downloads only the CT slices it needs (about 1 GB of the 133 GB dataset) and runs on a CPU:
 
 ```bash
-pip install pylidc
-python scripts/build_lidc_crops.py --limit 3 --preview 12   # check preview.png first
-python scripts/build_lidc_crops.py
-python scripts/train_lidc.py
+pip install pylidc idc-index
+python scripts/build_lidc_crops.py --source archive --limit 10 --preview 12   # check data/lidc_crops/preview.png first
+python scripts/build_lidc_crops.py --source archive
+python scripts/train_lidc.py --out model/lidc_candidate
 ```
 
-Training writes `model/best_model.meta.json`; the app and reports then describe the new training data automatically. LIDC labels are radiologists' ratings of suspicion, not biopsy results, so clinical claims would still need pathology-confirmed data and independent validation.
+**First result (December 2026): not good enough to use.** 879 nodules from 535 patients, tested on 130 nodules from 81 patients not used in training:
+
+| Test-set AUROC | Value (95% CI) |
+|---|---|
+| CNN | 0.821 (0.726-0.908) |
+| Nodule diameter alone | 0.924 (0.862-0.978) |
+
+Two other random splits gave the same ranking, so the included model has not been replaced.
+
+### Outline Accuracy
+
+`scripts/fetch_lidc_slices.py` and `scripts/train_segmenter.py` train the outline network. Final check on 184 nodules from 107 patients not used for training or tuning, against the outline shared by at least half of the radiologists:
+
+| | Network | HU threshold (previous method) |
+|---|---|---|
+| Median overlap (Dice) | 0.91 | 0.84 |
+| Outline missing or badly wrong (Dice < 0.5) | 3% | 19% |
+| Size within 25% of the radiologists' | 86% | 60% |
+| Draws an outline where nothing was annotated | 9% | 39% |
+
+Limits: one slice per nodule, clicks near the nodule centre, LIDC scans only, nodules of about 3-40 mm.
+
+To install a trained classifier, copy its `best_model.pth`, `best_model.meta.json` and `calibrator.pth` into `model/`; the app and reports then describe the new training data automatically. LIDC labels are radiologists' ratings of suspicion, not biopsy results, so clinical claims would still need pathology-confirmed data and independent validation.
 
 ---
 

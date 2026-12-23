@@ -46,3 +46,7 @@ wheels/
 !.env.example
 *.lnk
 *(1).*
+
+# LIDC patches and training candidates (rebuild with scripts/build_lidc_crops.py)
+data/lidc_crops*/
+model/lidc_candidate/
